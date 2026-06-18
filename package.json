@@ -1,6 +1,6 @@
 {
   "name": "@striderlabs/mcp-planetfitness",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "MCP server for Planet Fitness gym membership management",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

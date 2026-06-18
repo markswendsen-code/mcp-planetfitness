@@ -108,6 +108,10 @@ const CheckInSchema = z.object({
     .string()
     .optional()
     .describe("Optional club ID to check in at. Defaults to home club."),
+  confirm: z
+    .boolean()
+    .optional()
+    .describe("Must be true to actually check in. Default false returns a preview only."),
 });
 
 const FindClubsSchema = z.object({
@@ -131,6 +135,10 @@ const GetClubHoursSchema = z.object({
 });
 
 const BookClassSchema = z.object({
+  confirm: z
+    .boolean()
+    .optional()
+    .describe("Must be true to actually book the class. Default false returns a preview only."),
   club_id: z
     .string()
     .optional()
@@ -244,13 +252,26 @@ async function checkIn(clubId?: string): Promise<string> {
       );
       const timestamp = new Date().toISOString();
 
-      checkInResult = {
-        status: confirmation ? "success" : "attempted",
-        message: confirmation || "Check-in attempted. Please verify at the front desk.",
-        timestamp,
-        club_id: clubId || "home_club",
-        url: page.url(),
-      };
+      if (confirmation) {
+        checkInResult = {
+          status: "success",
+          success: "true",
+          message: confirmation,
+          timestamp,
+          club_id: clubId || "home_club",
+          url: page.url(),
+        };
+      } else {
+        // No real confirmation found — fail loud rather than implying success.
+        return JSON.stringify({
+          success: false,
+          isError: true,
+          error:
+            "Check-in could not be verified — no confirmation appeared. The check-in may not have completed; verify at the front desk or in the Planet Fitness app.",
+          club_id: clubId || "home_club",
+          url: page.url(),
+        });
+      }
     } else {
       // Check-in page might use a barcode or QR code flow
       const barcodeEl = await page.$(".barcode, .member-barcode, canvas[id*='barcode']");
@@ -628,10 +649,23 @@ async function bookClass(
         ".booking-confirmation, .success-message, .registered-message, [data-testid='booking-success']"
       );
 
+      if (confirmation) {
+        return JSON.stringify({
+          status: "success",
+          success: true,
+          booked_class: firstMatch,
+          confirmation,
+          club_id: clubId || "home_club",
+          url: page.url(),
+        });
+      }
+      // Click submitted but no confirmation rendered — do not claim success.
       return JSON.stringify({
-        status: "booking_attempted",
-        booked_class: firstMatch,
-        confirmation: confirmation || "Booking click submitted. Check your email or the app.",
+        success: false,
+        isError: true,
+        error:
+          "Booking could not be verified — a booking action was submitted but no confirmation appeared. The class may not have been booked; verify in the Planet Fitness app or website.",
+        attempted_class: firstMatch,
         club_id: clubId || "home_club",
         url: page.url(),
       });
@@ -671,6 +705,7 @@ const TOOLS: Tool[] = [
     name: "check_in",
     description:
       "Check in at a Planet Fitness location. Navigates the member portal to trigger a check-in. " +
+      "This commits an account-attributed action. Requires confirm=true to execute; otherwise returns a preview. " +
       "Requires PF_EMAIL and PF_PASSWORD env vars.",
     inputSchema: {
       type: "object",
@@ -678,6 +713,10 @@ const TOOLS: Tool[] = [
         club_id: {
           type: "string",
           description: "Optional club ID to check in at. Defaults to home club.",
+        },
+        confirm: {
+          type: "boolean",
+          description: "Must be true to actually check in. Default false returns a preview only.",
         },
       },
       required: [],
@@ -727,10 +766,15 @@ const TOOLS: Tool[] = [
     name: "book_class",
     description:
       "Book a fitness class (PE@PF group exercise) at a Planet Fitness location. " +
+      "This reserves a spot and commits the user. Requires confirm=true to execute; otherwise returns a preview. " +
       "Not all clubs offer group fitness classes. Requires PF_EMAIL and PF_PASSWORD env vars.",
     inputSchema: {
       type: "object",
       properties: {
+        confirm: {
+          type: "boolean",
+          description: "Must be true to actually book the class. Default false returns a preview only.",
+        },
         club_id: {
           type: "string",
           description: "Club ID where the class is offered. Defaults to home club.",
@@ -789,6 +833,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "check_in": {
         const input = CheckInSchema.parse(args);
+        if (input.confirm !== true) {
+          result = JSON.stringify({
+            preview: true,
+            action: "check_in",
+            message: "Preview only. No check-in was performed. Re-call with confirm=true to check in.",
+            would_check_in_club_id: input.club_id || "home_club",
+          }, null, 2);
+          break;
+        }
         result = await checkIn(input.club_id);
         break;
       }
@@ -811,6 +864,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "book_class": {
         const input = BookClassSchema.parse(args);
+        if (input.confirm !== true) {
+          result = JSON.stringify({
+            preview: true,
+            action: "book_class",
+            message: "Preview only. No class was booked. Re-call with confirm=true to book.",
+            would_book: {
+              club_id: input.club_id || "home_club",
+              class_name: input.class_name || "(first available match)",
+              date: input.date || "today",
+              time_preference: input.time_preference || "(any)",
+            },
+          }, null, 2);
+          break;
+        }
         result = await bookClass(
           input.club_id,
           input.class_name,
